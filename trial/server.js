@@ -5,6 +5,8 @@ import { Readable } from 'node:stream';
 import session from './api/session.js';
 
 const port = Number(process.env.PORT || 3000);
+const renderUrl = process.env.RENDER === 'true' ? new URL(process.env.RENDER_EXTERNAL_URL) : null;
+const host = renderUrl ? '0.0.0.0' : '127.0.0.1';
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.webp': 'image/webp' };
 const assets = new Map([
   ['/', 'index.html'],
@@ -17,7 +19,8 @@ export const server = createServer(async (request, response) => {
     const url = new URL(request.url, `http://${request.headers.host}`);
     if (url.pathname === '/api/session') {
       const body = ['GET', 'HEAD'].includes(request.method) ? undefined : Readable.toWeb(request);
-      const result = await session.fetch(new Request(url, {
+      const sessionUrl = renderUrl ? new URL('/api/session', renderUrl) : url;
+      const result = await session.fetch(new Request(sessionUrl, {
         method: request.method, headers: request.headers, body, duplex: 'half',
       }));
       response.writeHead(result.status, Object.fromEntries(result.headers));
@@ -36,4 +39,4 @@ export const server = createServer(async (request, response) => {
   } catch {
     response.writeHead(500).end('Something went wrong');
   }
-}).listen(port, '127.0.0.1', () => console.log(`Point Five trial is running at http://127.0.0.1:${port}`));
+}).listen(port, host, () => console.log(`Point Five trial is running at ${renderUrl?.origin || `http://${host}:${port}`}`));

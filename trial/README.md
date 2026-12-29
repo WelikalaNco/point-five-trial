@@ -12,6 +12,18 @@ New leads and draft jobs persist in the current browser through IndexedDB. Each 
 
 Use `trial` as the Vercel project root with the **Other** framework preset. The repository serves `public` as static assets and runs `api/session.js` as a Node.js function. Set `DEMO_SESSION_SECRET` to a long random value. Set `DEMO_EMAIL` and `DEMO_PASSWORD` to the credentials you want to share privately with reviewers. Those settings hide the public trial autofill when the credentials differ from the local defaults. Use a plan that permits commercial use for a client-facing deployment.
 
+## Host on Render
+
+Create a Node **Web Service** from the GitHub repository on branch `main`.
+
+| Setting | Value |
+| --- | --- |
+| Root Directory | `trial` |
+| Build Command | `npm install` |
+| Start Command | `npm start` |
+
+Add `DEMO_EMAIL` and `DEMO_PASSWORD` for reviewers and generate a random `DEMO_SESSION_SECRET` in the Render environment settings. Render provides the port and the HTTPS URL used for sign-in. Once the deployment is live, open the service's `onrender.com` URL and verify lead creation and conversion to a draft job.
+
 ## Image
 
 The [event pavilion photo](public/event-pavilion.webp) was created using the built-in imagegen tool. Prompt:

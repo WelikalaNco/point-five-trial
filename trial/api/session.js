@@ -25,7 +25,7 @@ function hasSession(request, secret) {
 
 export default {
   async fetch(request) {
-    const hosted = process.env.VERCEL === '1';
+    const hosted = process.env.VERCEL === '1' || process.env.RENDER === 'true';
     const secure = hosted || new URL(request.url).protocol === 'https:';
     const secret = process.env.DEMO_SESSION_SECRET || (hosted ? null : localSecret);
     const email = process.env.DEMO_EMAIL || defaultEmail;
