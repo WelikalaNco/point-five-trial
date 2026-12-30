@@ -6,7 +6,9 @@ From the `trial` directory, run `npm start` with Node.js 22 or later. Open [the 
 
 Use **Sales → New lead → Save lead → Convert to draft job → Create draft job**. The draft opens in Jobs and links back to its source lead. From Overview, open **Colombo Design Expo** to see two deliverables at different stages.
 
-New leads and draft jobs persist in the current browser through IndexedDB. Each browser has its own trial data. Finance, Inventory and HR use sample records.
+In **Jobs**, open a draft such as **Product showcase stand** and verify it. Create and price its quotation in **Finance**, then submit it for approval in **Sales → Quotations**. An approved quotation can be printed as a PDF or opened as an email draft. Send it from your email app, then use **Record as sent** in Sales.
+
+Leads, jobs, and quotations persist in the current browser through IndexedDB. Each browser has its own trial data. Invoices, Inventory and HR use sample records.
 
 ## Host on Vercel
 

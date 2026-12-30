@@ -1,6 +1,14 @@
 export const leadStatuses = ['New', 'Contacted', 'Qualified', 'Converted'];
 export const jobStatuses = ['Draft', 'Design', 'In production', 'Quality check', 'Ready for dispatch', 'Completed'];
 export const sources = ['Website', 'WhatsApp', 'Email', 'Referral', 'Social media', 'Phone'];
+export const quoteStatus = {
+  draft: 'Draft', review: 'Awaiting Sales approval', approved: 'Approved', sent: 'Sent',
+};
+export const quoteLineLimit = 12;
+
+export function quoteTotal(lines) {
+  return lines.reduce((total, line) => total + line.quantity * line.unitCents, 0);
+}
 
 const leadExamples = [
   ['l5', 'Brand activation booth', 'Ceylon Craft Co.', 'Amani Perera', 'Website', 'New', '2027-01-29', 'Colombo City Centre', 'A compact retail activation booth with a backlit product wall.'],
@@ -11,7 +19,8 @@ const leadExamples = [
 ];
 const leads = leadExamples.map(([id, title, company, contact, source, status, eventDate, venue, notes], index) => ({
   id, title, company, contact, source, status, eventDate, venue, notes,
-  email: '', createdAt: `2027-01-${String(12 - index).padStart(2, '0')}T06:00:00.000Z`,
+  email: id === 'l1' ? 'nila@meridian.example' : '',
+  createdAt: `2027-01-${String(12 - index).padStart(2, '0')}T06:00:00.000Z`,
 }));
 
 const jobExamples = [
@@ -75,10 +84,14 @@ export const employees = [
   { name: 'Maya Gunaratne', role: 'Finance coordinator', team: 'Finance', initials: 'MG', status: 'Available' },
 ];
 
-const seed = { leads, jobs };
+const seed = { leads, jobs, quotes: [] };
 const workspaceStore = 'workspace';
 const stateKey = 'current';
 let database;
+
+function restoreWorkspace(record) {
+  return record ? { ...record, quotes: record.quotes ?? [] } : structuredClone(seed);
+}
 
 function openDatabase() {
   if (!database) database = new Promise((resolve, reject) => {
@@ -97,7 +110,7 @@ export async function readWorkspace() {
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
     const request = db.transaction(workspaceStore).objectStore(workspaceStore).get(stateKey);
-    request.onsuccess = () => resolve(request.result || structuredClone(seed));
+    request.onsuccess = () => resolve(restoreWorkspace(request.result));
     request.onerror = () => reject(request.error);
   });
 }
@@ -111,7 +124,7 @@ async function writeWorkspace(change) {
     let result;
     let failure;
     request.onsuccess = () => {
-      const workspace = request.result || structuredClone(seed);
+      const workspace = restoreWorkspace(request.result);
       try {
         result = { workspace, record: change(workspace) };
         records.put(workspace, stateKey);
@@ -157,5 +170,98 @@ export function convertLead(id) {
     workspace.jobs.unshift(job);
     lead.status = 'Converted';
     return job;
+  });
+}
+
+export function verifyJob(id) {
+  return writeWorkspace((workspace) => {
+    const job = workspace.jobs.find((record) => record.id === id);
+    if (!job || job.status !== 'Draft') throw new Error('Only draft jobs can be verified for quotation.');
+    job.verifiedAt ||= new Date().toISOString();
+    return job;
+  });
+}
+
+export function jobReadyForQuote(job) {
+  return job.status === 'Draft' && Boolean(job.verifiedAt);
+}
+
+function quoteLines(form) {
+  const descriptions = form.getAll('description');
+  const quantities = form.getAll('quantity');
+  const rates = form.getAll('unitPrice');
+  if (!descriptions.length || descriptions.length > quoteLineLimit ||
+    descriptions.length !== quantities.length || descriptions.length !== rates.length) {
+    throw new Error(`A quotation needs 1 to ${quoteLineLimit} line items.`);
+  }
+
+  return descriptions.map((entry, index) => {
+    const description = String(entry).trim();
+    const quantity = Number(quantities[index]);
+    const rate = String(rates[index]).trim();
+    const unitCents = Math.round(Number(rate) * 100);
+    if (!description || description.length > 120 || !Number.isInteger(quantity) || quantity < 1 || quantity > 10000 ||
+      !/^\d+(?:\.\d{1,2})?$/.test(rate) || unitCents > 1000000000) {
+      throw new Error('Enter a description, a whole quantity, and a valid LKR unit price for each line.');
+    }
+    return { description, quantity, unitCents };
+  });
+}
+
+const quoteSteps = {
+  submit: { from: quoteStatus.draft, to: quoteStatus.review, label: 'Submitted for approval', team: 'Finance' },
+  return: { from: quoteStatus.review, to: quoteStatus.draft, label: 'Returned for changes', team: 'Sales' },
+  approve: { from: quoteStatus.review, to: quoteStatus.approved, label: 'Approved', team: 'Sales' },
+  sent: { from: quoteStatus.approved, to: quoteStatus.sent, label: 'Sent to client', team: 'Sales' },
+};
+
+const quoteEmailPattern = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+
+export function saveQuote(form, id = '', revision = '') {
+  const jobId = String(form.get('jobId') || '');
+  const clientEmail = String(form.get('clientEmail') || '').trim();
+  const terms = String(form.get('terms') || '').trim();
+  const lines = quoteLines(form);
+  if (!quoteEmailPattern.test(clientEmail) || clientEmail.length > 150) throw new Error('Enter a valid client email address.');
+  if (terms.length > 400) throw new Error('Keep quotation terms within 400 characters.');
+  if (quoteTotal(lines) <= 0) throw new Error('The quotation total must be greater than zero.');
+
+  return writeWorkspace((workspace) => {
+    const job = workspace.jobs.find((record) => record.id === jobId);
+    if (!job || !jobReadyForQuote(job)) throw new Error('Verify this draft job before preparing its quotation.');
+    const existing = workspace.quotes.find((quote) => quote.jobId === jobId);
+    const now = new Date().toISOString();
+    if (id) {
+      if (existing?.id !== id || existing.status !== quoteStatus.draft || String(existing.revision) !== revision) {
+        throw new Error('The quotation changed. Reopen it to make further edits.');
+      }
+      Object.assign(existing, { clientEmail, terms, lines, revision: existing.revision + 1 });
+      existing.history.push({ label: 'Draft updated', team: 'Finance', at: now });
+      return existing;
+    }
+    if (existing) throw new Error('Finance already has a quotation for this job.');
+
+    const quote = {
+      id: job.id.replace(/^PF-/, 'QT-'), jobId, clientEmail, terms, lines, status: quoteStatus.draft, revision: 1,
+      history: [{ label: 'Draft created', team: 'Finance', at: now }],
+    };
+    workspace.quotes.unshift(quote);
+    return quote;
+  });
+}
+
+export function advanceQuote(id, revision, step, note = '') {
+  if (!Object.hasOwn(quoteSteps, step)) throw new Error('This quotation action is unavailable.');
+  const change = quoteSteps[step];
+  if (step === 'return' && (!note || note.length > 300)) throw new Error('Enter a reason for returning the quotation.');
+  return writeWorkspace((workspace) => {
+    const quote = workspace.quotes.find((record) => record.id === id);
+    if (!quote || String(quote.revision) !== revision || quote.status !== change.from) {
+      throw new Error('The quotation changed. Reopen it and check its current status.');
+    }
+    quote.status = change.to;
+    quote.revision += 1;
+    quote.history.push({ label: change.label, team: change.team, at: new Date().toISOString(), ...(note ? { note } : {}) });
+    return quote;
   });
 }

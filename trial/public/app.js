@@ -1,7 +1,8 @@
-import { addLead, convertLead, readWorkspace } from './data.js';
+import { addLead, advanceQuote, convertLead, quoteLineLimit, quoteStatus, readWorkspace, saveQuote, verifyJob } from './data.js';
 import { icon } from './icons.js';
 import {
-  conversionForm, dialogFrame, esc, leadForm, login, renderFilterResults, renderSection, searchMatches, sections, shell,
+  conversionForm, dialogFrame, esc, leadForm, login, quotationMail, quoteDefaults, quoteForm, quoteLineFields,
+  quoteMoney, quoteStepForm, renderFilterResults, renderSection, searchMatches, sections, shell, verifyJobForm,
 } from './views.js';
 
 const app = document.querySelector('#app');
@@ -16,11 +17,13 @@ let showDemoCredentials = false;
 let noticeTimer;
 
 function activeRoute() {
-  const [, section = '', encoded = ''] = location.hash.split('/');
-  if (!sections.some(([id]) => id === section)) return { section: 'overview', id: '' };
-  let id = '';
-  try { id = decodeURIComponent(encoded); } catch { /* Treat an invalid record URL as the section list. */ }
-  return { section, id };
+  const [, section = '', encoded = '', nested = ''] = location.hash.split('/');
+  if (!sections.some(([id]) => id === section)) return { section: 'overview', id: '', detailId: '' };
+  try {
+    return { section, id: decodeURIComponent(encoded), detailId: decodeURIComponent(nested) };
+  } catch {
+    return { section, id: '', detailId: '' };
+  }
 }
 
 async function requestSession(method = 'GET', credentials) {
@@ -41,9 +44,9 @@ function render(focusHeading = false) {
     app.innerHTML = login(showDemoCredentials);
     return;
   }
-  const { section, id } = activeRoute();
+  const { section, id, detailId } = activeRoute();
   document.title = `${sections.find(([key]) => key === section)[1]} | Point Five`;
-  app.innerHTML = shell(section, renderSection(section, id, workspace, filters[section] || emptyFilters));
+  app.innerHTML = shell(section, renderSection(section, id, workspace, filters[section] || emptyFilters, detailId));
   if (focusHeading) {
     const heading = app.querySelector('h1');
     heading.tabIndex = -1;
@@ -67,6 +70,26 @@ function openDialog(contents) {
   dialog.innerHTML = contents;
   dialog.setAttribute('aria-labelledby', 'dialog-title');
   dialog.showModal();
+}
+
+function updateQuoteEditor(form) {
+  const rows = [...form.querySelectorAll('.quote-line')];
+  const total = rows.reduce((sum, row) => {
+    const quantity = Number(row.querySelector('[name="quantity"]').value);
+    const rate = Number(row.querySelector('[name="unitPrice"]').value);
+    return sum + quantity * Math.round(rate * 100);
+  }, 0);
+  form.querySelector('#quote-form-total').value = Number.isFinite(total) ? quoteMoney(total) : '—';
+  form.querySelector('[data-action="add-quote-line"]').disabled = rows.length >= quoteLineLimit;
+  for (const row of rows) row.querySelector('[data-action="remove-quote-line"]').disabled = rows.length === 1;
+}
+
+function completeChange(result, route, message) {
+  workspace = result.workspace;
+  updates?.postMessage('saved');
+  dialog.close();
+  navigate(route);
+  notify(message);
 }
 
 function searchDialog() {
@@ -128,6 +151,47 @@ document.addEventListener('click', async (event) => {
     const lead = workspace.leads.find((record) => record.id === id);
     if (lead) openDialog(conversionForm(lead));
   }
+  if (action === 'show-jobs') dialog.close();
+  if (action === 'verify-job') {
+    const job = workspace.jobs.find((record) => record.id === id);
+    if (job) openDialog(verifyJobForm(job));
+  }
+  if (action === 'new-quote' || action === 'edit-quote') {
+    const quote = action === 'edit-quote' ? workspace.quotes.find((record) => record.id === id) : undefined;
+    openDialog(quoteForm(workspace, id, quote));
+    const form = dialog.querySelector('#quote-form');
+    if (form) updateQuoteEditor(form);
+  }
+  if (action === 'add-quote-line' || action === 'remove-quote-line') {
+    const form = button.form;
+    const lines = form.querySelector('#quote-lines');
+    if (action === 'add-quote-line') {
+      lines.insertAdjacentHTML('beforeend', quoteLineFields());
+      lines.lastElementChild.querySelector('input').focus();
+    } else {
+      button.closest('.quote-line').remove();
+      form.querySelector('[data-action="add-quote-line"]').focus();
+    }
+    updateQuoteEditor(form);
+  }
+  if (action === 'quote-step') {
+    const quote = workspace.quotes.find((record) => record.id === id);
+    if (quote) openDialog(quoteStepForm(quote, button.dataset.step));
+  }
+  if (action === 'print-quote') window.print();
+  if (action === 'copy-quote-email') {
+    const quote = workspace.quotes.find((record) => record.id === id && record.status === quoteStatus.approved);
+    const job = workspace.jobs.find((record) => record.id === quote?.jobId);
+    if (job) {
+      const { subject, body } = quotationMail(quote, job);
+      try {
+        await navigator.clipboard.writeText(`To: ${quote.clientEmail}\nSubject: ${subject}\n\n${body}`);
+        notify('Quotation email copied.');
+      } catch {
+        notify('Could not copy the email. Use Open email draft.');
+      }
+    }
+  }
   if (action === 'sign-out') {
     button.disabled = true;
     try {
@@ -146,7 +210,7 @@ document.addEventListener('click', async (event) => {
 
 document.addEventListener('submit', async (event) => {
   const form = event.target;
-  if (!['login-form', 'lead-form', 'conversion-form'].includes(form.id)) return;
+  if (!['login-form', 'lead-form', 'conversion-form', 'verify-job-form', 'quote-form', 'quote-step-form'].includes(form.id)) return;
   event.preventDefault();
   if (form.dataset.pending) return;
   form.dataset.pending = 'true';
@@ -156,20 +220,33 @@ document.addEventListener('submit', async (event) => {
   errorMessage.hidden = true;
 
   try {
+    const { id, revision, step } = form.dataset;
     if (form.id === 'login-form') {
       await requestSession('POST', Object.fromEntries(new FormData(form)));
       workspace = await readWorkspace();
       signedIn = true;
       if (!location.hash) history.replaceState(null, '', '#/overview');
       render(true);
-    } else {
+    } else if (form.id === 'lead-form' || form.id === 'conversion-form') {
       const isLead = form.id === 'lead-form';
-      const { workspace: next, record } = await (isLead ? addLead(new FormData(form)) : convertLead(form.dataset.id));
-      workspace = next;
-      updates?.postMessage('saved');
-      dialog.close();
-      navigate(`#/${isLead ? 'sales' : 'jobs'}/${encodeURIComponent(record.id)}`);
-      notify(isLead ? 'Lead saved to the Sales pipeline.' : `Draft job ${record.id} created.`);
+      const result = await (isLead ? addLead(new FormData(form)) : convertLead(id));
+      completeChange(result, `#/${isLead ? 'sales' : 'jobs'}/${encodeURIComponent(result.record.id)}`,
+        isLead ? 'Lead saved to the Sales pipeline.' : `Draft job ${result.record.id} created.`);
+    } else if (form.id === 'verify-job-form') {
+      const result = await verifyJob(id);
+      completeChange(result, `#/jobs/${encodeURIComponent(id)}`, 'Job verified and ready for Finance.');
+    } else if (form.id === 'quote-form') {
+      const result = await saveQuote(new FormData(form), id, revision);
+      completeChange(result, `#/finance/quotations/${encodeURIComponent(result.record.id)}`, 'Quotation draft saved.');
+    } else {
+      const note = String(new FormData(form).get('note') || '').trim();
+      const result = await advanceQuote(id, revision, step, note);
+      const messages = {
+        submit: 'Quotation submitted to Sales.', return: 'Quotation returned to Finance.',
+        approve: 'Quotation approved and ready to send.', sent: 'Client delivery recorded.',
+      };
+      const destination = step === 'return' ? '#/sales/quotations' : location.hash;
+      completeChange(result, destination, messages[step]);
     }
   } catch (error) {
     errorMessage.textContent = error.message || 'Something went wrong. Please try again.';
@@ -177,6 +254,7 @@ document.addEventListener('submit', async (event) => {
   } finally {
     delete form.dataset.pending;
     buttons.forEach((button) => { button.disabled = false; });
+    if (form.id === 'quote-form' && form.isConnected) updateQuoteEditor(form);
   }
 });
 
@@ -195,9 +273,19 @@ document.addEventListener('input', (event) => {
     dialog.querySelector('#workspace-results').innerHTML = searchMatches(workspace, event.target.value);
   }
   if (event.target.dataset.filter === 'search') updateFilter(event);
+  const form = event.target.form;
+  if (form?.id === 'quote-form' && ['quantity', 'unitPrice'].includes(event.target.name)) updateQuoteEditor(form);
 });
 document.addEventListener('change', (event) => {
   if (event.target.dataset.filter === 'status') updateFilter(event);
+  const form = event.target.form;
+  if (form?.id === 'quote-form' && event.target.name === 'jobId') {
+    const defaults = quoteDefaults(workspace, event.target.value);
+    form.elements.clientEmail.value = defaults.email;
+    form.querySelector('#quote-job-context').textContent = defaults.summary;
+    form.querySelector('#quote-lines').innerHTML = defaults.lines.map(quoteLineFields).join('');
+    updateQuoteEditor(form);
+  }
 });
 document.addEventListener('keydown', (event) => {
   if (signedIn && !dialog.open && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
